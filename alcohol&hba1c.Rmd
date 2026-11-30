@@ -1,0 +1,132 @@
+---
+title: "Alcohol Intake and HbA1C"
+author: "Sudha"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+```{r loading-pakages}
+pacman::p_load(haven, tidyverse, gtsummary, broom, car) 
+```
+
+```{r importing-data}
+demo <- read_xpt("P_DEMO.xpt.txt")
+alq <- read_xpt("P_ALQ.xpt.txt")
+ghb <- read_xpt("P_GHB.xpt.txt")
+bmx <- read_xpt("P_BMX.xpt.txt")
+smq <- read_xpt("P_SMQ.xpt.txt")
+diq <- read_xpt("P_DIQ.xpt.txt")
+```
+
+```{r merging-data}
+work_data <- demo %>% left_join(alq, by = "SEQN") %>%
+  left_join(ghb, by = "SEQN") %>%
+  left_join(bmx, by = "SEQN") %>%
+  left_join(smq, by = "SEQN") %>%
+  left_join(diq, by = "SEQN")
+```
+
+```{r cleaning-recoding-Variables}
+days_wk <- c(0,7,6,3.5,2,1,0.58,0.23,0.18,0.09,0.03) #there are the number of days perweek/months people drank
+work_clean <- work_data %>% mutate(freq = ifelse(ALQ121 %in% 0:10, days_wk[ALQ121+1], NA),
+                                  drinks = ifelse(ALQ130 %in% c(777,999), NA, ALQ130),
+                                  drinks_wk = case_when(ALQ111 == 2 ~ 0,
+                                                        freq == 0 ~ 0,
+                                                        TRUE ~ freq*drinks), 
+                                  sex = as.factor(ifelse(RIAGENDR == 1, "Male","Female")),
+# Recoding the alcohol variable and creating 4 group for drinking (Never/Former/Moderate/Heavy)                                  
+                                  alcohol = case_when(ALQ111 == 2 ~ "Never",
+                                                      ALQ111 == 1 & freq == 0 ~ "Former",
+                                                      sex == "Female" & drinks_wk <= 7 ~ "Moderate",
+                                                      sex == "Male" & drinks_wk <= 14 ~ "Moderate",
+                                                      drinks_wk > 0 ~ "Heavy"),
+alcohol = factor(alcohol, c("Never","Former","Moderate","Heavy")),
+
+hba1c = LBXGH,
+elevated_hba1c = as.integer(LBXGH >= 5.7), # Creating a hba1c category for 2nd primary objective
+age = RIDAGEYR,
+race = factor(RIDRETH3, c(3,4,1,2,6,7),
+              c("NH White", "NH Black", "Mexican American", "Other Hispanic", "NH Asian", "Other")), # Recoding race
+edu = factor(DMDEDUC2, 1:5, c("<9th","9-11","HS/GED","Some college","college graduate")), # Recoding education level 
+pir = INDFMPIR,
+bmi = BMXBMI, 
+smoke = case_when(SMQ020 == 2 ~ "Never",
+                  SMQ020 == 1 & SMQ040 == 3 ~ "Former",
+                  SMQ020 == 1 & SMQ040 %in% 1:2 ~ "Current"),
+smoke = factor(smoke, c("Never", "Former", "Current"))) # Rreating smoking group
+```
+
+```{r data-filtering}
+analysis <- work_clean %>% filter(age >= 21,  
+                                  DIQ010 != 1 | is.na(DIQ010),
+                                  !is.na(hba1c), !is.na(alcohol)) %>%
+  select(SEQN, alcohol, hba1c, elevated_hba1c, age, sex, race, edu, pir, bmi, smoke) %>% drop_na() # Creating a new data frame for analysis with only variables used in the analysis. 
+nrow(work_clean);nrow(analysis)
+```
+
+```{r step-by-step-exclusion}
+# Exlusions
+nrow(work_clean)
+f1 <- work_clean %>% filter (age >= 21); nrow(f1) # Excluding people with less then 21 years
+f2 <- f1 %>% filter(DIQ010 != 1 | is.na(DIQ010)); nrow(f2) # Excluding people who reported diagnosed diabetes
+f3 <- f2 %>% filter(!is.na(alcohol)); nrow(f3) # Excluding people with missing data on alcohol 
+f4 <- f3 %>% filter(!is.na(hba1c)); nrow(f4) # Excluding people with missing data on hba1c 
+f5 <- f4 %>% drop_na(age,sex,race,edu,pir,bmi,smoke); nrow(f5) # Excluding people with missing data on covariates
+```
+```{r basic-checks}
+summary(analysis$hba1c) 
+ggplot(analysis,aes(hba1c)) + geom_histogram() # Checking distribution for the outcome
+summary(analysis %>% select(age,bmi,pir)) 
+analysis %>% select(age, bmi, pir) %>% pivot_longer(everything(), names_to = "variable", values_to = "value") %>% 
+  ggplot(aes(value)) + geom_histogram() + facet_wrap(~ variable, scales = "free") # Checking distribution for the covariates
+```
+
+```{r Descriptive-analysis}
+analysis %>% select(-SEQN) %>% tbl_summary(by = alcohol) %>% add_overall() %>% add_p()
+```
+
+```{r Linear-regression}
+lmod1 <- lm(hba1c ~ alcohol, data = analysis)
+lmod2 <- lm(hba1c ~ alcohol + age + sex + race + edu + pir + bmi + smoke, data = analysis)
+
+tidy(lmod1, conf.int = TRUE)
+tidy(lmod2, conf.int = TRUE)
+```
+
+```{r assumption-check-lm}
+#Assumption check for linear regression
+plot(lmod2) # For lineary, normal residuals, constant variance, influential points
+vif(lmod2) # For multicollinearity
+```
+
+```{r Logistic-regression}
+logmod1 <- glm(elevated_hba1c ~ alcohol, data = analysis, family = binomial)
+logmod2 <- glm(elevated_hba1c ~ alcohol + age + sex + race + edu + pir + bmi + smoke, data = analysis, family = binomial) 
+logmod2_sq <- glm(elevated_hba1c ~ alcohol + age + I(age^2) + sex + race + edu + pir + bmi + I(bmi^2) + smoke, data = analysis, family = binomial)
+
+tidy(logmod1, conf.int = TRUE, exponentiate = TRUE)
+tidy(logmod2, conf.int = TRUE, exponentiate = TRUE)
+tidy(logmod2_sq, conf.int = TRUE, exponentiate = TRUE)
+```
+```{r assimption-check-logm} 
+#Assumption check for Logistic regression
+boxtid <- glm(elevated_hba1c ~ alcohol + sex + race + edu + smoke + age + pir + bmi + age:log(age) + I(pir + 0.01):log(pir + 0.01) + bmi:log(bmi), data = analysis, family = binomial) # Box-Tidwell for linrarity of the logit for continuous predictors (age, pir, & bmi)
+summary(boxtid)$coefficients
+plot(logmod2, which = 4) # Cook's distance for influential outliers
+```
+
+```{r}
+# Quick check Plots
+par(mfrow = c(2,2)); plot(lmod2); par(mfrow = c(1,1)) 
+
+ggplot(analysis, aes(alcohol, hba1c)) + geom_boxplot() + labs(x = "Alcohol intake", y = "HbA1c (%)")
+```
+
+```{r}
+write.csv(work_data, "ada_fp_data.CSV", row.names = FALSE) # Creating a CSV file
+```
+
