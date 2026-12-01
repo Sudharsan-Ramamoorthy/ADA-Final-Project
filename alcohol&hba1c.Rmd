@@ -119,6 +119,17 @@ summary(boxtid)$coefficients
 plot(logmod2, which = 4) # Cook's distance for influential outliers
 ```
 
+```{r effect-modification}
+# effect modification by sex (linear)
+modify <-lm(hba1c ~ alcohol*sex + age + race + edu + pir + bmi + smoke, data = analysis)
+anova(lmod2,modify)
+tidy(modify, conf.int = TRUE) 
+# effect modification by sex (logistic)
+logmodify <- glm(elevated_hba1c ~ alcohol*sex + age + race + edu + pir + bmi + smoke, data = analysis, family = binomial) 
+anova(logmod2, logmodify, test = "Chisq")
+tidy(logmodify, conf.int = TRUE, exponentiate = TRUE)
+```
+
 ```{r}
 # Quick check Plots
 par(mfrow = c(2,2)); plot(lmod2); par(mfrow = c(1,1)) 
