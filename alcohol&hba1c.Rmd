@@ -10,7 +10,7 @@ knitr::opts_chunk$set(echo = TRUE)
 ```
 
 ```{r loading-pakages}
-pacman::p_load(haven, tidyverse, gtsummary, broom, car) 
+pacman::p_load(haven, tidyverse, gtsummary, broom, car, lmtest, sandwich) 
 ```
 
 ```{r importing-data}
@@ -99,8 +99,14 @@ tidy(lmod2, conf.int = TRUE)
 
 ```{r assumption-check-lm}
 #Assumption check for linear regression
-plot(lmod2) # For lineary, normal residuals, constant variance, influential points
+plot(lmod2) # For linearity, normal residuals, constant variance, influential points
 vif(lmod2) # For multicollinearity
+
+bptest(lmod2) 
+coeftest(lmod2, vcov = vcovHC(lmod2, type = "HC3")) # As a 
+confint_hc <- coefci(lmod2, vcov = vcovHC(lmod2, type = "HC3"))
+lmod_sens <- update(lmod2, data = subset(analysis, hba1c < 6.5))
+summary(lmod_sens)
 ```
 
 ```{r Logistic-regression}
@@ -117,6 +123,9 @@ tidy(logmod2_sq, conf.int = TRUE, exponentiate = TRUE)
 boxtid <- glm(elevated_hba1c ~ alcohol + sex + race + edu + smoke + age + pir + bmi + age:log(age) + I(pir + 0.01):log(pir + 0.01) + bmi:log(bmi), data = analysis, family = binomial) # Box-Tidwell for linrarity of the logit for continuous predictors (age, pir, & bmi)
 summary(boxtid)$coefficients
 plot(logmod2, which = 4) # Cook's distance for influential outliers
+cd <- cooks.distance(logmod2) 
+sum(cd >4/5437, na.rm = TRUE)
+max(cd, na.rm = TRUE)
 ```
 
 ```{r effect-modification}
@@ -140,4 +149,5 @@ ggplot(analysis, aes(alcohol, hba1c)) + geom_boxplot() + labs(x = "Alcohol intak
 ```{r}
 write.csv(work_data, "ada_fp_data.CSV", row.names = FALSE) # Creating a CSV file
 ```
+
 
