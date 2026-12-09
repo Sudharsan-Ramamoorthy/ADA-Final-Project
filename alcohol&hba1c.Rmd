@@ -10,7 +10,7 @@ knitr::opts_chunk$set(echo = TRUE)
 ```
 
 ```{r loading-pakages}
-pacman::p_load(haven, tidyverse, gtsummary, broom, car, lmtest, sandwich) 
+pacman::p_load(haven, tidyverse, gtsummary, broom, car, lmtest, sandwich, survey) 
 ```
 
 ```{r importing-data}
@@ -60,12 +60,12 @@ smoke = case_when(SMQ020 == 2 ~ "Never",
 smoke = factor(smoke, c("Never", "Former", "Current"))) # Rreating smoking group
 ```
 
-```{r data-filtering}
-analysis <- work_clean %>% filter(age >= 21,  
-                                  DIQ010 != 1 | is.na(DIQ010),
-                                  !is.na(hba1c), !is.na(alcohol)) %>%
-  select(SEQN, alcohol, hba1c, elevated_hba1c, age, sex, race, edu, pir, bmi, smoke) %>% drop_na() # Creating a new data frame for analysis with only variables used in the analysis. 
-nrow(work_clean);nrow(analysis)
+```{r data-filtering} 
+analysis_all <- work_clean %>% filter(!is.na(WTMECPRP), WTMECPRP > 0) %>%
+  svydesign(id= ~SDMVPSU, strata = ~SDMVSTRA, weights = ~WTMECPRP, nest = TRUE, data = .) #drops people with no exam weights
+analysis <- subset(analysis_all, age >= 21 &  
+                                  (DIQ010 != 1 | is.na(DIQ010)) & !is.na(hba1c) & !is.na(alcohol) & !is.na(sex) & !is.na(race) & !is.na(edu) & !is.na(pir) & !is.na(bmi) & !is.na(smoke)) # Creating a subset for analysis 
+nrow(analysis_all);nrow(analysis)
 ```
 
 ```{r step-by-step-exclusion}
@@ -78,76 +78,93 @@ f4 <- f3 %>% filter(!is.na(hba1c)); nrow(f4) # Excluding people with missing dat
 f5 <- f4 %>% drop_na(age,sex,race,edu,pir,bmi,smoke); nrow(f5) # Excluding people with missing data on covariates
 ```
 ```{r basic-checks}
-summary(analysis$hba1c) 
-ggplot(analysis,aes(hba1c)) + geom_histogram() # Checking distribution for the outcome
-summary(analysis %>% select(age,bmi,pir)) 
-analysis %>% select(age, bmi, pir) %>% pivot_longer(everything(), names_to = "variable", values_to = "value") %>% 
-  ggplot(aes(value)) + geom_histogram() + facet_wrap(~ variable, scales = "free") # Checking distribution for the covariates
+# Weighted summary of HbA1c
+svymean(~hba1c, analysis)
+svyquantile(~hba1c, analysis, quantiles = c(.25,.5,.75), ci = FALSE)
+range(analysis$variables$hba1c)
+#Distribution of the outcome 
+svyhist(~hba1c, analysis, main = "HbA1C (weighted)", xlab = "HbA1c (%)")
+ggplot(analysis$variables, aes(hba1c)) + geom_histogram(bins = 40) 
+
+svymean(~age + bmi + pir, analysis) # Weighted summary of covariates
+svyquantile(~age + bmi + pir, analysis, quantiles = c(.25, .5, .75), ci = FALSE)
+sapply(analysis$variables[,c("age", "bmi", "pir")], range)
+analysis$variables %>% select(age, bmi, pir) %>%
+  pivot_longer(everything(), names_to = "variable", values_to = "values") %>% 
+  ggplot(aes(values)) + geom_histogram(bins = 40) + facet_wrap(~variable, scales = "free") # Distribution of the covariates
 ```
 
 ```{r Descriptive-analysis}
-analysis %>% select(-SEQN) %>% tbl_summary(by = alcohol) %>% add_overall() %>% add_p()
+analysis %>% tbl_svysummary(by = alcohol, include = c(hba1c, elevated_hba1c, age, sex, race, edu, pir, bmi, smoke),
+                         statistic = list(all_continuous() ~ "{median} ({p25},{p75})", all_categorical() ~ "{n} ({p}%)")) %>% add_overall() %>% add_p()
+table(analysis$variables$alcohol)
 ```
 
 ```{r Linear-regression}
-lmod1 <- lm(hba1c ~ alcohol, data = analysis)
-lmod2 <- lm(hba1c ~ alcohol + age + sex + race + edu + pir + bmi + smoke, data = analysis)
+lmod1 <- svyglm(hba1c ~ alcohol, design = analysis)
+lmod2 <- svyglm(hba1c ~ alcohol + age + sex + race + edu + pir + bmi + smoke, design = analysis)
 
 tidy(lmod1, conf.int = TRUE)
 tidy(lmod2, conf.int = TRUE)
 ```
 
-```{r assumption-check-lm}
-#Assumption check for linear regression
-plot(lmod2) # For linearity, normal residuals, constant variance, influential points
-vif(lmod2) # For multicollinearity
-
-bptest(lmod2) 
-coeftest(lmod2, vcov = vcovHC(lmod2, type = "HC3")) # As a 
-confint_hc <- coefci(lmod2, vcov = vcovHC(lmod2, type = "HC3"))
-lmod_sens <- update(lmod2, data = subset(analysis, hba1c < 6.5))
-summary(lmod_sens)
-```
-
 ```{r Logistic-regression}
-logmod1 <- glm(elevated_hba1c ~ alcohol, data = analysis, family = binomial)
-logmod2 <- glm(elevated_hba1c ~ alcohol + age + sex + race + edu + pir + bmi + smoke, data = analysis, family = binomial) 
-logmod2_sq <- glm(elevated_hba1c ~ alcohol + age + I(age^2) + sex + race + edu + pir + bmi + I(bmi^2) + smoke, data = analysis, family = binomial)
+logmod1 <- svyglm(elevated_hba1c ~ alcohol, design = analysis, family = quasibinomial())
+logmod2 <- svyglm(elevated_hba1c ~ alcohol + age + sex + race + edu + pir + bmi + smoke, design = analysis, family = quasibinomial()) 
 
 tidy(logmod1, conf.int = TRUE, exponentiate = TRUE)
 tidy(logmod2, conf.int = TRUE, exponentiate = TRUE)
-tidy(logmod2_sq, conf.int = TRUE, exponentiate = TRUE)
 ```
-```{r assimption-check-logm} 
-#Assumption check for Logistic regression
-boxtid <- glm(elevated_hba1c ~ alcohol + sex + race + edu + smoke + age + pir + bmi + age:log(age) + I(pir + 0.01):log(pir + 0.01) + bmi:log(bmi), data = analysis, family = binomial) # Box-Tidwell for linrarity of the logit for continuous predictors (age, pir, & bmi)
+
+
+```{r assumption-check}
+#Assumption check for both linear and logistic models
+plot(lmod2, which = 1:2) # For linearity, normal residuals, constant variance (Homoscedasticity)
+vif(lm(hba1c ~ alcohol + age + sex + race + edu + bmi + pir + smoke, 
+       data = analysis$variables, weights = weights(analysis))) # multicollinearity 
+boxtid <- svyglm(elevated_hba1c ~ alcohol + sex + race + edu + smoke + age + pir + bmi + age:log(age) + I(pir + 0.01):log(pir + 0.01) + bmi:log(bmi), design = analysis, family = quasibinomial()) # Box-Tidwell for linrarity of the logit for continuous predictors (age, pir, & bmi)
 summary(boxtid)$coefficients
-plot(logmod2, which = 4) # Cook's distance for influential outliers
-cd <- cooks.distance(logmod2) 
-sum(cd >4/5437, na.rm = TRUE)
-max(cd, na.rm = TRUE)
+# Design based Wald test for linear model
+lmod2_sq <- update(lmod2, . ~ . + I(age^2) + I(bmi^2) + I(pir^2))
+regTermTest(lmod2_sq, ~ I(age^2) + I(bmi^2) + I(pir^2))
+regTermTest(lmod2_sq, ~ I(age^2))
+regTermTest(lmod2_sq, ~ I(bmi^2))
+regTermTest(lmod2_sq, ~ I(pir^2))
+
+# Design based Wald tests for logistic model
+logmod2_sq <- svyglm(elevated_hba1c ~ alcohol + sex + race + edu + smoke + age + pir + bmi + I(age^2) + I(pir^2) + I(bmi^2), design = analysis, family = quasibinomial())
+regTermTest(logmod2_sq, ~ I(age^2) + I(bmi^2) + I(pir^2)) 
+regTermTest(logmod2_sq, ~ I(age^2))
+regTermTest(logmod2_sq, ~ I(bmi^2))
+regTermTest(logmod2_sq, ~ I(pir^2)) 
+
+```
+
+```{r final-model} 
+lmod_final <- update(lmod2, . ~ . + I(age^2)) # Linear Model
+tidy(lmod_final, conf.int = TRUE)
+
+logmod_final <- update(lmod2, . ~ . + I(age^2) + I(bmi^2)) # Logistic Model
+tidy(logmod_final, conf.int = TRUE, exponentiate = TRUE) 
+
+lmod_sens <- update(lmod_final, design = subset(analysis, hba1c < 6.5)) #sensitivity analysis excluding the undiagnosed diabetes
+tidy(lmod_sens, conf.int = TRUE)
 ```
 
 ```{r effect-modification}
 # effect modification by sex (linear)
-modify <-lm(hba1c ~ alcohol*sex + age + race + edu + pir + bmi + smoke, data = analysis)
-anova(lmod2,modify)
-tidy(modify, conf.int = TRUE) 
+leff_mod <- update(lmod_final, . ~ . + alcohol:sex)
+regTermTest(leff_mod, ~ alcohol:sex)
+tidy(leff_mod, conf.int = TRUE) 
 # effect modification by sex (logistic)
-logmodify <- glm(elevated_hba1c ~ alcohol*sex + age + race + edu + pir + bmi + smoke, data = analysis, family = binomial) 
-anova(logmod2, logmodify, test = "Chisq")
-tidy(logmodify, conf.int = TRUE, exponentiate = TRUE)
-```
-
-```{r}
-# Quick check Plots
-par(mfrow = c(2,2)); plot(lmod2); par(mfrow = c(1,1)) 
-
-ggplot(analysis, aes(alcohol, hba1c)) + geom_boxplot() + labs(x = "Alcohol intake", y = "HbA1c (%)")
+logeff_mod <- update(logmod_final, . ~ . + alcohol:sex)
+regTermTest(logeff_mod, ~ alcohol:sex)
+tidy(logeff_mod, conf.int = TRUE, exponentiate = TRUE)
 ```
 
 ```{r}
 write.csv(work_data, "ada_fp_data.CSV", row.names = FALSE) # Creating a CSV file
 ```
+
 
 
