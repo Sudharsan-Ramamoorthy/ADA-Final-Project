@@ -10,7 +10,7 @@ knitr::opts_chunk$set(echo = TRUE)
 ```
 
 ```{r loading-pakages}
-pacman::p_load(haven, tidyverse, gtsummary, broom, car, lmtest, sandwich, survey) 
+pacman::p_load(haven, tidyverse, gtsummary, broom, car, survey) 
 ```
 
 ```{r importing-data}
@@ -71,11 +71,13 @@ nrow(analysis_all);nrow(analysis)
 ```{r step-by-step-exclusion}
 # Exlusions
 nrow(work_clean)
-f1 <- work_clean %>% filter (age >= 21); nrow(f1) # Excluding people with less then 21 years
+f0 <- work_clean %>% filter(!is.na(WTMECPRP), WTMECPRP > 0); nrow(f0) 
+f1 <- f0 %>% filter (age >= 21); nrow(f1) # Excluding people with less then 21 years
 f2 <- f1 %>% filter(DIQ010 != 1 | is.na(DIQ010)); nrow(f2) # Excluding people who reported diagnosed diabetes
 f3 <- f2 %>% filter(!is.na(alcohol)); nrow(f3) # Excluding people with missing data on alcohol 
 f4 <- f3 %>% filter(!is.na(hba1c)); nrow(f4) # Excluding people with missing data on hba1c 
 f5 <- f4 %>% drop_na(age,sex,race,edu,pir,bmi,smoke); nrow(f5) # Excluding people with missing data on covariates
+nrow(analysis)
 ```
 ```{r basic-checks}
 # Weighted summary of HbA1c
@@ -126,17 +128,17 @@ boxtid <- svyglm(elevated_hba1c ~ alcohol + sex + race + edu + smoke + age + pir
 summary(boxtid)$coefficients
 # Design based Wald test for linear model
 lmod2_sq <- update(lmod2, . ~ . + I(age^2) + I(bmi^2) + I(pir^2))
-regTermTest(lmod2_sq, ~ I(age^2) + I(bmi^2) + I(pir^2))
-regTermTest(lmod2_sq, ~ I(age^2))
-regTermTest(lmod2_sq, ~ I(bmi^2))
-regTermTest(lmod2_sq, ~ I(pir^2))
+regTermTest(lmod2_sq, ~ I(age^2) + I(bmi^2) + I(pir^2), df = degf(analysis))
+regTermTest(lmod2_sq, ~ I(age^2), df = degf(analysis))
+regTermTest(lmod2_sq, ~ I(bmi^2), df = degf(analysis))
+regTermTest(lmod2_sq, ~ I(pir^2), df = degf(analysis))
 
 # Design based Wald tests for logistic model
 logmod2_sq <- svyglm(elevated_hba1c ~ alcohol + sex + race + edu + smoke + age + pir + bmi + I(age^2) + I(pir^2) + I(bmi^2), design = analysis, family = quasibinomial())
-regTermTest(logmod2_sq, ~ I(age^2) + I(bmi^2) + I(pir^2)) 
-regTermTest(logmod2_sq, ~ I(age^2))
-regTermTest(logmod2_sq, ~ I(bmi^2))
-regTermTest(logmod2_sq, ~ I(pir^2)) 
+regTermTest(logmod2_sq, ~ I(age^2) + I(bmi^2) + I(pir^2), df = degf(analysis)) 
+regTermTest(logmod2_sq, ~ I(age^2), df = degf(analysis))
+regTermTest(logmod2_sq, ~ I(bmi^2), df = degf(analysis))
+regTermTest(logmod2_sq, ~ I(pir^2), df = degf(analysis)) 
 
 ```
 
@@ -144,7 +146,7 @@ regTermTest(logmod2_sq, ~ I(pir^2))
 lmod_final <- update(lmod2, . ~ . + I(age^2)) # Linear Model
 tidy(lmod_final, conf.int = TRUE)
 
-logmod_final <- update(lmod2, . ~ . + I(age^2) + I(bmi^2)) # Logistic Model
+logmod_final <- update(logmod2, . ~ . + I(age^2) + I(bmi^2)) # Logistic Model
 tidy(logmod_final, conf.int = TRUE, exponentiate = TRUE) 
 
 lmod_sens <- update(lmod_final, design = subset(analysis, hba1c < 6.5)) #sensitivity analysis excluding the undiagnosed diabetes
@@ -154,11 +156,11 @@ tidy(lmod_sens, conf.int = TRUE)
 ```{r effect-modification}
 # effect modification by sex (linear)
 leff_mod <- update(lmod_final, . ~ . + alcohol:sex)
-regTermTest(leff_mod, ~ alcohol:sex)
+regTermTest(leff_mod, ~ alcohol:sex, df = degf(analysis))
 tidy(leff_mod, conf.int = TRUE) 
 # effect modification by sex (logistic)
 logeff_mod <- update(logmod_final, . ~ . + alcohol:sex)
-regTermTest(logeff_mod, ~ alcohol:sex)
+regTermTest(logeff_mod, ~ alcohol:sex,  df = degf(analysis))
 tidy(logeff_mod, conf.int = TRUE, exponentiate = TRUE)
 ```
 
